@@ -68,6 +68,14 @@ class CameraDiagnosticsTest {
         assertTrue(log.snapshot().isNull("firstFault"))
     }
 
+    @Test fun missingStillDetailDoesNotProduceAnEmptyMessage() {
+        val fault = JSONObject().put("event","still_capture_failed").put("reason",0).put("imageCaptured",true)
+        val msg = CameraDiagnosticException(IllegalStateException("Camera capture failed"),
+            JSONObject().put("firstFault",fault)).message!!
+        assertTrue(msg.contains("No usable RAW"))
+        assertFalse(msg.contains(": ."))
+    }
+
     @Test fun sequentialModeDisablesBothBatchAndStreamingOverlap() {
         val request = OpenCaptureProtocol.localRequest(6, 100.0, 100.0, null)
         assertTrue(OpenCaptureProtocol.overlap(request, false, false))

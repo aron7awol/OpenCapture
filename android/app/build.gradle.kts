@@ -10,8 +10,8 @@ android {
         applicationId = "com.uniformitycomp.opencapture"
         minSdk = 28
         targetSdk = 36
-        versionCode = 38
-        versionName = "0.4.30"
+        versionCode = 39
+        versionName = "0.4.31"
     }
     buildFeatures { buildConfig = true }
     compileOptions {

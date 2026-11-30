@@ -401,3 +401,15 @@ not letterboxing. These guides never appear in originals or preview JPEGs.
 No Camera/Captures/Connection tabs, local shutter,
 exposure forms, gallery or pairing UI. Keep awake while serving. Foreground exit
 ends the session; reopening starts a fresh server. No background camera service.
+## Samsung RAW ISO readback
+
+On supported Samsung Bayer paths a bounded, ISO-only preview/still mismatch
+can trigger a second RAW at exactly the same settings. The extra image is
+used only to verify readback. A verified offset is recorded per original
+in `captureDiagnostics.stillIsoVerification` (policy `repeat-raw-iso-v1`,
+requested, baseline and repeat ISO, and the two sensor timestamps in ns).
+The submitted ISO is unchanged and the native ISO is always the actual
+still result. This reports control repeatability, not physical gain accuracy.
+Experimental Camera2 shooting mode 5 requires an advertised session key
+(`camera2SessionMode5: true` in camera capabilities) and
+is independent of the Samsung vendor-helper paths.

@@ -49,7 +49,8 @@ data class DngSequence(val locked: DngLockedSettings, val reading: TotalCaptureR
 
 internal data class DngVerifiedState(val locked: DngLockedSettings, val actual: ManualStateReading,
     val frameNumber: Long, val sensorTimestampNs: Long, val verifiedElapsedNs: Long,
-    val source: String = "previous_completed_still", val previewActual: ManualStateReading? = null) {
+    val source: String = "previous_completed_still", val previewActual: ManualStateReading? = null,
+    val isoProof: Map<String, Any>? = null) {
     fun provenance(): Map<String, Any> = mapOf("source" to source,
         "frameNumber" to frameNumber, "sensorTimestampNs" to sensorTimestampNs,
         "verifiedElapsedNs" to verifiedElapsedNs)
@@ -77,7 +78,8 @@ internal class DngCapture(
     private val previousExposureState: DngVerifiedState? = null,
     private val diagnosticEvent: ((String, Map<String, Any>) -> Unit)? = null,
     private val configureRequest: ((CaptureRequest.Builder) -> Unit)? = null,
-    private val configureStillRequest: ((CaptureRequest.Builder) -> Unit)? = null,
+    private val initialSessionParameters: Boolean = false,
+    private val verifyStillIsoOffset: Boolean = false,
     private val compatibilityReadback: ((TotalCaptureResult) -> Map<String, Any>)? = null,
     private val prepareFocus: ((TotalCaptureResult?, Float) -> Unit)? = null,
     private val configureFocus: ((CaptureRequest.Builder, Float) -> Unit)? = null,
@@ -104,7 +106,6 @@ internal class DngCapture(
 
     private fun newRequest(template: Int) = camera.createCaptureRequest(template).also {
         configureRequest?.invoke(it)
-        if (template == CameraDevice.TEMPLATE_STILL_CAPTURE) configureStillRequest?.invoke(it)
     }
 
     private fun applyManual(builder: CaptureRequest.Builder, value: DngLockedSettings) {
@@ -273,7 +274,10 @@ internal class DngCapture(
         val minFocus = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         // Exposure-only changes retain verified manual color state, but must
         // obtain fresh manual readback. Omitted controls still mean auto.
+        val isoScope = listOf(overlap, keepPreviewRunning, shortPreviewExposure, queueAhead,
+            initialSessionParameters, omitFrameDurationOverride, useDriverShadingDefaults).joinToString(":")
         val fast = previousVerified?.takeIf { count > 0 && existingSession != null &&
+            (it.isoProof == null || (verifyStillIsoOffset && it.isoProof["scope"] == isoScope)) &&
             ManualRequestKey.from(settings.exposureNs, settings.iso, settings.focusFraction, settings.whiteBalance) != null }
         val exposureSource = previousExposureState?.takeIf { fast == null && existingSession != null &&
             ManualRequestKey.from(settings.exposureNs, settings.iso, settings.focusFraction, settings.whiteBalance) != null &&
@@ -348,14 +352,25 @@ internal class DngCapture(
                 }
             }, handler)
             if (existingSession == null) setup["sessionRequestedElapsedNs"] = SystemClock.elapsedRealtimeNanos()
-            if (existingSession == null) camera.createCaptureSession(listOf(preview, reader.surface), object : CameraCaptureSession.StateCallback() {
+            val sessionCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     if (cancel.get() || ended.get()) s.close() else sessions.offer(s)
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
                     s.close(); failure.set(IllegalStateException("RAW + preview session is unsupported"))
                 }
-            }, handler)
+            }
+            if (existingSession == null) {
+                val outputs = listOf(preview, reader.surface)
+                if (initialSessionParameters && android.os.Build.VERSION.SDK_INT >= 28) {
+                    val config = android.hardware.camera2.params.SessionConfiguration(
+                        android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
+                        outputs.map { android.hardware.camera2.params.OutputConfiguration(it) },
+                        java.util.concurrent.Executor { handler.post(it) }, sessionCallback)
+                    config.sessionParameters = newRequest(CameraDevice.TEMPLATE_PREVIEW).build()
+                    camera.createCaptureSession(config)
+                } else camera.createCaptureSession(outputs, sessionCallback, handler)
+            }
             var active = existingSession ?: await(sessions)
             session = active
             var sessionReady = SystemClock.elapsedRealtimeNanos()
@@ -600,6 +615,7 @@ internal class DngCapture(
             val previewReference = if (fast == null) reference else fast.previewActual
                 ?: fast.actual.takeIf { fast.source == "previous_manual_preview" }
             var stillReference = reference
+            var isoProof = if (verifyStillIsoOffset) fast?.isoProof else null
             var referenceIsPreview = fast == null || fast.source == "previous_manual_preview"
             var verified: DngVerifiedState? = null
             var verificationUnavailable: String? = reference?.incomplete() ?: if (reference == null) "no_setup_readback" else null
@@ -751,7 +767,8 @@ internal class DngCapture(
                     // Queued stills run back to back: single captures go ahead of the
                     // repeating preview. Every earlier image is closed here, so at most
                     // `window` RAW buffers can be held at once.
-                    while (ahead.size < window && next < maxAttempts &&
+                    val mayProbeIso = verifyStillIsoOffset && index == 0 && referenceIsPreview && isoProof == null
+                    while (!mayProbeIso && ahead.size < window && next < maxAttempts &&
                         (needsMore == null || tryReserveNext!!.invoke())) ahead.add(submit(next++, true))
                     val timing = ahead.removeFirst()
                     previousCloseElapsed?.let { timing["previousImageClosedElapsedNs"] = it }
@@ -761,7 +778,7 @@ internal class DngCapture(
                     val frame = try {
                         // The sensor has delivered this RAW. Start one subsequent exposure
                         // while retaining this Image for its own metadata and DNG write.
-                        if (overlap && ahead.isEmpty() && next < maxAttempts &&
+                        if (!mayProbeIso && overlap && ahead.isEmpty() && next < maxAttempts &&
                             (needsMore == null || tryReserveNext!!.invoke())) {
                             ahead.add(submit(next++, true))
                         }
@@ -773,7 +790,7 @@ internal class DngCapture(
                         shading(result, "raw_${index+1}")
                         if (reportLensShading) {
                             check(vendorFocusReady?.invoke(result) != false) { "Samsung vendor focus position was not honored in RAW capture" }
-                            val checks = controlChecks(result, locked, minFocus)
+                            var checks = controlChecks(result, locked, minFocus)
                             val actualState = stateReading(result)
                             if (diagnosticFocusReady != null) {
                                 check(diagnosticFocusReady.invoke(result)) { "Diagnostic focus position not stationary or not reported" }
@@ -785,6 +802,39 @@ internal class DngCapture(
                             }
                             val comparedState = if (diagnosticFocusReady == null) actualState else
                                 actualState.copy(focus = stillReference?.focus)
+                            val firstIso = actualState.iso
+                            val isoOnly = checks.filter { it["status"] != "matched" }.map { it["field"] } == listOf("iso")
+                            if (mayProbeIso && isoOnly && firstIso != null && firstIso > 0 &&
+                                kotlin.math.abs(firstIso.toDouble()/locked.iso - 1) <= .25 &&
+                                stillReference?.copy(iso=firstIso)?.differenceForStill(actualState,minFocus,requestedTransform,true) == null &&
+                                stillReference != null) {
+                                // This extra request is evidence only: no averaging slot, output index or DNG.
+                                val probeIndex = maxAttempts
+                                submit(probeIndex, false)
+                                val limit = requireNotNull(stillDeadlines.remove(probeIndex))
+                                await(images, limit, "iso_verification_image").image.use { probe ->
+                                    val paired = matchedResult(probe.timestamp, limit)
+                                    val second = stateReading(paired)
+                                    if ((paired.request.tag as? CaptureCallbackGate.Tag)?.index != probeIndex ||
+                                        paired.frameNumber <= result.frameNumber || probe.timestamp <= image.timestamp ||
+                                        second.iso == null || kotlin.math.abs(second.iso.toDouble()/locked.iso - 1) > .25 ||
+                                        controlChecks(paired, locked.copy(iso=firstIso), minFocus).any { it["status"] != "matched" } ||
+                                        actualState.difference(second,minFocus) != null)
+                                        throw ManualStateMismatch("RAW received; repeated still controls did not verify requested ISO ${locked.iso} (RAW $firstIso then ${second.iso})")
+                                    isoProof = mapOf("policy" to "repeat-raw-iso-v1", "scope" to isoScope, "requestedISO" to locked.iso,
+                                        "baselineISO" to firstIso, "repeatISO" to second.iso,
+                                        "firstTimestampNs" to image.timestamp, "repeatTimestampNs" to probe.timestamp)
+                                    record("raw_iso_baseline_verified", requireNotNull(isoProof))
+                                }
+                                completedStills++
+                                timings.remove(probeIndex)
+                            }
+                            val effectiveIso = isoProof?.get("baselineISO") as? Int
+                            if (effectiveIso != null) {
+                                timing["stillIsoVerification"] = requireNotNull(isoProof)
+                                checks = controlChecks(result, locked.copy(iso=effectiveIso), minFocus)
+                                if (referenceIsPreview) stillReference = stillReference?.copy(iso=effectiveIso)
+                            }
                             val mismatch = if (checks.any { it["status"] != "matched" &&
                                 !(diagnosticFocusReady != null && it["field"] == "focusDiopters") }) "still_controls_not_honored"
                                 else if (stillReference == null) "no_setup_readback" else stillReference.differenceForStill(
@@ -792,14 +842,14 @@ internal class DngCapture(
                             timing["manualStateReferenceSource"] = if (referenceIsPreview) "manual_preview" else "completed_still"
                             if (mismatch != null) {
                                 diagnosticEvent?.invoke("manual_state_mismatch", mapOf("detail" to mismatch,
-                                    "fatal" to (fast != null || mismatch == "still_controls_not_honored"),
+                                    "fatal" to (isoProof != null || fast != null || mismatch == "still_controls_not_honored"),
                                     "requestIndex" to index + 1, "imageTimestampNs" to image.timestamp,
                                     "lockedControls" to lockedReading(locked), "checks" to checks,
                                     "submittedRequest" to requestReading(result.request),
                                     "actual" to setupReading(result),
                                     "referenceSource" to timing["manualStateReferenceSource"]!!,
                                     "reference" to (stillReference?.diagnosticFields() ?: "missing")))
-                                if (fast != null || mismatch == "still_controls_not_honored") throw ManualStateMismatch(mismatch)
+                                if (isoProof != null || fast != null || mismatch == "still_controls_not_honored") throw ManualStateMismatch(mismatch)
                                 verificationUnavailable = mismatch
                             } else {
                                 if (referenceIsPreview && stillReference?.difference(actualState, minFocus) == "transform_changed") {
@@ -884,7 +934,7 @@ internal class DngCapture(
                                 verificationUnavailable = "samples_not_verified"
                             if (verificationUnavailable == null) verified = DngVerifiedState(locked, stateReading(result),
                                 result.frameNumber, image.timestamp, SystemClock.elapsedRealtimeNanos(),
-                                previewActual = previewReference)
+                                previewActual = previewReference, isoProof = isoProof)
                         }
                         DngFrame(file, result, image.width, image.height, image.timestamp)
                     } finally {

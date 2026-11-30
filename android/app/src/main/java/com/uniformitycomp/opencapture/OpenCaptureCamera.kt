@@ -29,8 +29,10 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
             .put("captureSchedulingModes", JSONArray(listOf("sequential", "sequential-preview", "sequential-short-preview", "queued-preview") +
                 camera.experimentalSchedulingModes()))
             .put("captureStreamingModes", JSONArray(if (usable && selected != null) listOf("originals-v1") else emptyList<String>()))
+            .put("camera2SessionMode5", usable && SamsungCamera2Compatibility.sessionModeAvailable(c))
             .put("samsungCaptureOptions", JSONArray(if (usable && SamsungCamera2Compatibility.available())
-                OpenCaptureProtocol.samsungCaptureOptions.toList() else if (usable && SamsungCaptureCompatibility.available())
+                OpenCaptureProtocol.samsungCaptureOptions.filter { it != "camera2ShootingMode" ||
+                    SamsungCamera2Compatibility.sessionModeAvailable(c) } else if (usable && SamsungCaptureCompatibility.available())
                 OpenCaptureProtocol.samsungCaptureOptions.filter { it != "camera2ShootingMode" } else emptyList<String>()))
             .put("name", "${Build.MANUFACTURER} ${Build.MODEL} / camera ${camera.cameraID()}")
             .put("formats", JSONArray(if (usable && selected != null) listOf("bayerRaw") else emptyList<String>()))

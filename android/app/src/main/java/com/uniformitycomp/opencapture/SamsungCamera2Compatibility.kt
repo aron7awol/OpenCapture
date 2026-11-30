@@ -2,6 +2,7 @@
 package com.uniformitycomp.opencapture
 
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
@@ -16,9 +17,12 @@ internal class SamsungCamera2Compatibility(private val events: CameraDiagnostics
             api >= 29 && manufacturer.equals("samsung", ignoreCase = true)
         fun available() = eligible(Build.MANUFACTURER, Build.VERSION.SDK_INT)
         private const val KEY = "samsung.android.control.shootingMode"
+        fun sessionModeAvailable(c: CameraCharacteristics) = available() &&
+            c.availableSessionKeys.orEmpty().any { it.name == KEY } &&
+            c.availableCaptureRequestKeys.orEmpty().any { it.name == KEY }
     }
 
-    fun requestStill(builder: CaptureRequest.Builder) {
+    fun applySessionMode(builder: CaptureRequest.Builder) {
         if (!shootingMode5) return
         try {
             builder.set(CaptureRequest.Key(KEY, Int::class.javaObjectType), 5)

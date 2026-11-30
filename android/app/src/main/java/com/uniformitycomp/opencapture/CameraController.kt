@@ -155,7 +155,9 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
         val configured = requireNotNull(previewSession) { "Preview session is not ready" }
         val experimental = vendorCamera || separateStill || samsungCamera2
         require(!samsungCamera2 || (!vendorCamera && !separateStill && SamsungCamera2Compatibility.available()))
-        require(!camera2ShootingMode || samsungCamera2)
+        require(!camera2ShootingMode || (samsungCamera2 && SamsungCamera2Compatibility.sessionModeAvailable(selectedCharacteristics()))) {
+            "Shooting mode 5 is not advertised as a session parameter on this camera; turn it off"
+        }
         require(vendorCamera || samsungCamera2 || (!omitFrameDurationOverride && !useDriverShadingDefaults))
         require(!vendorCamera || SamsungCaptureCompatibility.available()) {
             "Samsung vendor controls are unavailable on this camera/firmware"
@@ -203,12 +205,20 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
                     }, resultHandler)
                 }
             }
+            if (camera2ShootingMode) synchronized(this) {
+                check(previewSession === configured && cameraDevice === camera && !cancel.get())
+                previewSession = null
+                sessionGeneration++
+                configured.close()
+            }
             val sequence = DngCapture(camera, reader, surface, selectedCharacteristics(), resultHandler, cancel, reportLensShading = true,
                 omitFrameDurationOverride = omitFrameDurationOverride, useDriverShadingDefaults = useDriverShadingDefaults,
                 diagnosticShadingMode = diagnosticShadingMode,
-                existingSession = configured, previousLocked = dngPreviewControls,
-                configureRequest = vendor?.let { compatibility -> { builder -> compatibility.request(builder) } },
-                configureStillRequest = camera2?.let { compatibility -> { builder -> compatibility.requestStill(builder) } },
+                existingSession = configured.takeUnless { camera2ShootingMode }, previousLocked = dngPreviewControls,
+                initialSessionParameters = camera2ShootingMode,
+                verifyStillIsoOffset = android.os.Build.MANUFACTURER.equals("samsung", true) && !vendorCamera && !separateStill,
+                configureRequest = camera2?.takeIf { camera2ShootingMode }?.let { compatibility -> { builder -> compatibility.applySessionMode(builder) } }
+                    ?: vendor?.let { compatibility -> { builder -> compatibility.request(builder) } },
                 compatibilityReadback = camera2?.let { compatibility -> { result -> compatibility.readback(result) } }
                     ?: vendor?.let { compatibility -> { result -> compatibility.readback(result) } },
                 prepareFocus = vendor?.let { compatibility -> { result, target -> compatibility.prepareFocus(result, target) } },
@@ -235,7 +245,7 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
                     overlap = overlap, tryReserveNext = tryReserveNext, keepPreviewRunning = keepPreviewRunning,
                     shortPreviewExposure = shortPreviewExposure, queueAhead = queueAhead)
             synchronized(this) {
-                check(cameraDevice === camera && (previewSession === configured || (separateStill && previewSession == null)) && rawReader === reader &&
+                check(cameraDevice === camera && (previewSession === configured || ((separateStill || camera2ShootingMode) && previewSession == null)) && rawReader === reader &&
                     previewSurface === surface && !cancel.get() && manualState.current(ticket)) { "Camera state invalidated during capture" }
                 if (!experimental) manualState.complete(ticket, sequence.verified, sequence.verificationUnavailable) { !cancel.get() }
                 dngPreviewControls = sequence.locked

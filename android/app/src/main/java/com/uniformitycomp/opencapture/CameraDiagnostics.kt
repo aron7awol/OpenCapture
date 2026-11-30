@@ -71,5 +71,16 @@ class CameraDiagnostics(private val persist: ((JSONObject) -> Unit)? = null,
 
 class CameraDiagnosticException(cause: Exception, val diagnostics: JSONObject) :
     RuntimeException(diagnostics.optJSONObject("firstFault")?.let {
-        "${it.optString("event", "")}: ${it.optString("detail", "")}. ${cause.message}"
+        val event = it.optString("event","")
+        val checks = it.opt("checks") as? JSONArray
+        val failures = (0 until (checks?.length() ?: 0)).mapNotNull { i -> runCatching { checks?.getJSONObject(i) }.getOrNull() }
+            .filter { check -> check.optString("status","") != "matched" }
+        val detail = when {
+            event == "still_capture_failed" -> "No usable RAW received for this request (capture failure reason ${it.optString("reason","unknown")})"
+            event == "manual_state_mismatch" && failures.singleOrNull()?.optString("field","") == "iso" &&
+                it.has("imageTimestampNs") -> "RAW received; ISO did not match (expected ${failures.first().opt("expected")}, reported ${failures.first().opt("actual")})"
+            else -> null
+        }
+        listOfNotNull(event.takeIf(String::isNotBlank), it.optString("detail","").takeIf(String::isNotBlank),
+            detail, cause.message?.takeIf(String::isNotBlank)).joinToString(": ")
     } ?: cause.message, cause)
