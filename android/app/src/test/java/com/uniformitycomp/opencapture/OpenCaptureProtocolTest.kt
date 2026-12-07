@@ -73,6 +73,15 @@ class OpenCaptureProtocolTest {
         rejected { OpenCaptureProtocol.request(request().put("captureScheduling","samsung-camera2")
             .put("focusProbe",JSONObject().put("position",.5).put("standardFocus","omit"))) }
     }
+    @Test fun samsungRawJpegVerifiesStillIsoWithoutOptingVendorPathsIn() {
+        for ((mode, eligible) in mapOf("raw-jpeg-still" to true, "sequential" to true,
+                "samsung-camera2" to true, "samsung-vendor-still" to false, "samsung-vendor-preview" to false)) {
+            val r = request().put("captureScheduling", mode)
+            val vendor = OpenCaptureProtocol.vendorCamera(r)
+            assertEquals(mode, eligible, OpenCaptureProtocol.verifiesStillIsoOffset("Samsung", vendor))
+            assertFalse(mode, OpenCaptureProtocol.verifiesStillIsoOffset("Google", vendor))
+        }
+    }
     @Test fun focusProbeIsExplicitBoundedOriginalCaptureOnly() {
         fun probe() = request().put("frameCount", 2).put("captureScheduling", "samsung-vendor-preview")
             .put("whiteBalance", JSONObject().put("red", 2).put("green", 1).put("blue", 1.5))

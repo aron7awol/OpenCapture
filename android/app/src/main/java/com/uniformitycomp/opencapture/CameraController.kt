@@ -216,7 +216,8 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
                 diagnosticShadingMode = diagnosticShadingMode,
                 existingSession = configured.takeUnless { camera2ShootingMode }, previousLocked = dngPreviewControls,
                 initialSessionParameters = camera2ShootingMode,
-                verifyStillIsoOffset = android.os.Build.MANUFACTURER.equals("samsung", true) && !vendorCamera && !separateStill,
+                guardManualIso = !vendorCamera,
+                verifyStillIsoOffset = OpenCaptureProtocol.verifiesStillIsoOffset(android.os.Build.MANUFACTURER, vendorCamera),
                 configureRequest = camera2?.takeIf { camera2ShootingMode }?.let { compatibility -> { builder -> compatibility.applySessionMode(builder) } }
                     ?: vendor?.let { compatibility -> { builder -> compatibility.request(builder) } },
                 compatibilityReadback = camera2?.let { compatibility -> { result -> compatibility.readback(result) } }

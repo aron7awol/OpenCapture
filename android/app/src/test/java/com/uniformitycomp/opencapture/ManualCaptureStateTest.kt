@@ -6,6 +6,45 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManualCaptureStateTest {
+    @Test fun meteredIsoIsBoundedBeforeManualLock() {
+        val shutter = 83_490L..176_037_266L
+        val iso = 12..3200
+        assertEquals(MeteredExposure(90_321_569, 3200),
+            MeteredExposure(39_965_296, 7232).forManualLock(iso, shutter))
+        assertEquals(MeteredExposure(shutter.last, 3200),
+            MeteredExposure(150_000_000, 7232).forManualLock(iso, shutter))
+        assertEquals(MeteredExposure(shutter.first, 12),
+            MeteredExposure(100_000, 6).forManualLock(iso, shutter))
+        val normal = MeteredExposure(39_965_296, 1592)
+        assertEquals(normal, normal.forManualLock(iso, shutter))
+    }
+
+    @Test fun previewIsoEarlyExitRequiresSustainedIdenticalIsoOnlyFailures() {
+        val tracker = PreviewIsoMismatch()
+        fun observe(ms: Long, iso: Int = 6368, settled: Boolean = true,
+                    status: String = "mismatch", focus: String = "matched") =
+            tracker.persistent(ms * 1_000_000L, settled, listOf(
+                mapOf("field" to "iso", "actual" to iso, "status" to status),
+                mapOf("field" to "focusDiopters", "status" to focus)))
+        assertNull(observe(0, settled = false))
+        assertNull(observe(1000))
+        assertNull(observe(1100))
+        assertNull(observe(1200))
+        assertNull(observe(1300))
+        assertNull(observe(1600, focus = "mismatch"))
+        assertEquals(0, tracker.count)
+        assertNull(observe(1700))
+        assertNull(observe(1800, status = "matched"))
+        assertEquals(0, tracker.count)
+        assertNull(observe(1900, status = "missing"))
+        assertNull(observe(2000, iso = 6369))
+        assertNull(observe(2100))
+        assertNull(observe(2400))
+        assertNull(observe(2700))
+        assertEquals(6368, observe(2800))
+        assertEquals(4, tracker.count)
+    }
+
     @Test fun captureWaitBudgetsAccountForExposurePreviewAndQueueDepth() {
         assertEquals(45L, CaptureWaitPolicy.seconds(100_000_000, 100_000_000, 8))
         assertEquals(47L, CaptureWaitPolicy.seconds(30_000_000_000, 200_000_000, 8))

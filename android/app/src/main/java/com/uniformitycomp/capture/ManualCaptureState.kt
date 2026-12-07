@@ -46,6 +46,40 @@ internal object ShortPreviewExposure {
     fun exposure(stillNs: Long, enabled: Boolean): Long = if (enabled) minOf(stillNs, CAP_NS) else stillNs
 }
 
+internal data class MeteredExposure(val exposureNs: Long, val iso: Int) {
+    fun forManualLock(isoRange: IntRange, exposureRange: LongRange): MeteredExposure {
+        require(iso > 0 && exposureNs > 0 && isoRange.first > 0 && exposureRange.first > 0)
+        val manualIso = iso.coerceIn(isoRange)
+        if (manualIso == iso) return this
+        // AE can report more gain than manual requests support. Preserve the
+        // nominal exposure product where possible, then verify actual controls.
+        val shutter = Math.round(exposureNs.toDouble() * iso / manualIso)
+        return MeteredExposure(shutter.coerceIn(exposureRange), manualIso)
+    }
+}
+
+/** Only consecutive, settled results from the current manual request count. */
+internal class PreviewIsoMismatch {
+    private var previous: Int? = null
+    private var sinceNs = 0L
+    var count = 0
+        private set
+
+    fun persistent(elapsedNs: Long, settled: Boolean, checks: List<Map<String, Any>>): Int? {
+        val iso = if (settled && checks.all {
+                it["status"] == if (it["field"] == "iso") "mismatch" else "matched"
+            }) checks.firstOrNull { it["field"] == "iso" }?.get("actual") as? Int else null
+        if (iso == null || iso != previous) {
+            previous = iso
+            count = 0
+            sinceNs = elapsedNs
+        }
+        if (iso == null || iso <= 0) return null
+        count++
+        return iso.takeIf { count >= 4 && elapsedNs - sinceNs >= 500_000_000L }
+    }
+}
+
 /** Stills submitted before earlier ones finish, so preview frames do not run between them. */
 internal object QueuedStills {
     const val POLICY = "queued-ahead-v1"

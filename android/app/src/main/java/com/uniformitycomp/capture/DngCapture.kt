@@ -79,6 +79,7 @@ internal class DngCapture(
     private val diagnosticEvent: ((String, Map<String, Any>) -> Unit)? = null,
     private val configureRequest: ((CaptureRequest.Builder) -> Unit)? = null,
     private val initialSessionParameters: Boolean = false,
+    private val guardManualIso: Boolean = false,
     private val verifyStillIsoOffset: Boolean = false,
     private val compatibilityReadback: ((TotalCaptureResult) -> Map<String, Any>)? = null,
     private val prepareFocus: ((TotalCaptureResult?, Float) -> Unit)? = null,
@@ -275,7 +276,8 @@ internal class DngCapture(
         // Exposure-only changes retain verified manual color state, but must
         // obtain fresh manual readback. Omitted controls still mean auto.
         val isoScope = listOf(overlap, keepPreviewRunning, shortPreviewExposure, queueAhead,
-            initialSessionParameters, omitFrameDurationOverride, useDriverShadingDefaults).joinToString(":")
+            initialSessionParameters, omitFrameDurationOverride, useDriverShadingDefaults).joinToString(":") +
+            (if (stillJpegReader != null) ":raw-jpeg" else "")
         val fast = previousVerified?.takeIf { count > 0 && existingSession != null &&
             (it.isoProof == null || (verifyStillIsoOffset && it.isoProof["scope"] == isoScope)) &&
             ManualRequestKey.from(settings.exposureNs, settings.iso, settings.focusFraction, settings.whiteBalance) != null }
@@ -448,9 +450,22 @@ internal class DngCapture(
                 diagnosticEvent?.invoke("auto_settled_result", setupReading(observed))
                 val gains = settings.whiteBalance?.let { RggbChannelVector(it[0], it[1], it[1], it[2]) }
                     ?: requireNotNull(observed.get(CaptureResult.COLOR_CORRECTION_GAINS)) { "Missing actual white balance gains" }
-                DngLockedSettings(
+                val metered = MeteredExposure(
                     settings.exposureNs ?: requireNotNull(observed.get(CaptureResult.SENSOR_EXPOSURE_TIME)),
-                    settings.iso ?: requireNotNull(observed.get(CaptureResult.SENSOR_SENSITIVITY)),
+                    settings.iso ?: requireNotNull(observed.get(CaptureResult.SENSOR_SENSITIVITY)))
+                val selected = if (guardManualIso && settings.iso == null && settings.exposureNs == null) {
+                    val isoRange = requireNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE))
+                    val timeRange = requireNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE))
+                    val maxNs = minOf(timeRange.upper, 30_000_000_000L,
+                        characteristics.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: Long.MAX_VALUE)
+                    metered.forManualLock(isoRange.lower..isoRange.upper, timeRange.lower..maxNs)
+                } else metered
+                if (selected != metered) {
+                    setup["autoIsoAdjustment"] = mapOf("autoISO" to metered.iso, "autoExposureNs" to metered.exposureNs,
+                        "manualISO" to selected.iso, "manualExposureNs" to selected.exposureNs)
+                }
+                DngLockedSettings(
+                    selected.exposureNs, selected.iso,
                     settings.focusFraction?.times(minFocus) ?: requireNotNull(observed.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                     gains, requireNotNull(observed.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)) { "Missing color transform" })
             }
@@ -479,6 +494,8 @@ internal class DngCapture(
                 var lockStart = System.nanoTime()
                 var manualResults = 0
                 var stationaryFocusMismatches = 0
+                val isoMismatch = if (guardManualIso) PreviewIsoMismatch() else null
+                val settleNs = TimeUnit.MILLISECONDS.toNanos(settings.settleMs.coerceAtLeast(250))
                 var manualReadbackReported = false
                 do {
                     observed = await(results, manualDeadline, "manual_setup", "Manual controls did not settle")
@@ -496,6 +513,14 @@ internal class DngCapture(
                         "retainedStateDifference" to (retainedDifference ?: "matched_or_not_required"),
                         "retainedReference" to (retainedReference?.diagnosticFields() ?: "not_required"))
                     setup["manualLatestResultElapsedNs"] = SystemClock.elapsedRealtimeNanos()
+                    val elapsedNs = System.nanoTime() - lockStart
+                    val reportedIso = isoMismatch?.persistent(elapsedNs,
+                        observed.request.tag === lockTag && elapsedNs >= settleNs &&
+                            (retainedDifference == null || retainedDifference == "iso_changed"), checks)
+                    if (reportedIso != null) {
+                        setup["persistentIsoMismatchCount"] = isoMismatch.count
+                        throw ManualStateMismatch("Manual preview requested ISO ${previewLocked.iso}, repeatedly reported ISO $reportedIso")
+                    }
                     val isManual = observed.request.tag === lockTag &&
                         checks.all { it["status"] == "matched" || (diagnosticFocusReady != null && it["field"] == "focusDiopters") } &&
                         retainedDifference == null && (diagnosticFocusReady?.invoke(observed) != false) &&
@@ -506,11 +531,11 @@ internal class DngCapture(
                             setup["manualFirstResultElapsedNs"] = SystemClock.elapsedRealtimeNanos()
                             setup["manualFirstResult"] = setupReading(observed)
                         }
-                        if (System.nanoTime() - lockStart >= TimeUnit.MILLISECONDS.toNanos(settings.settleMs.coerceAtLeast(250))) break
+                        if (elapsedNs >= settleNs) break
                     } else if (retryFocus != null && observed.request.tag === lockTag && retainedDifference == null &&
                         observed.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_STATIONARY &&
                         checks.all { it["status"] == if (it["field"] == "focusDiopters") "mismatch" else "matched" } &&
-                        System.nanoTime() - lockStart >= TimeUnit.MILLISECONDS.toNanos(settings.settleMs.coerceAtLeast(250))) {
+                        elapsedNs >= settleNs) {
                         if (++stationaryFocusMismatches >= 2 && retryFocus.invoke(observed, locked.focusDiopters)) {
                             lockTag = callbackGate.tag()
                             manual.setTag(lockTag)

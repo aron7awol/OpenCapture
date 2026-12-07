@@ -17,6 +17,8 @@ object OpenCaptureProtocol {
         setOf("samsung-vendor-preview", "samsung-vendor-still")
     internal fun separateStill(value: JSONObject) = value.optString("captureScheduling", "") in
         setOf("raw-jpeg-still", "samsung-vendor-still")
+    internal fun verifiesStillIsoOffset(manufacturer: String, vendorCamera: Boolean) =
+        manufacturer.equals("samsung", ignoreCase = true) && !vendorCamera
 
     internal fun captureCapabilities(capabilities: JSONObject, request: JSONObject): JSONObject =
         JSONObject(capabilities.toString()).apply {
