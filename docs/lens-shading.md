@@ -13,7 +13,6 @@ DNG opcodes or averaging mode.
 app chooses advertised HIGH_QUALITY, then FAST, with map reporting ON. Merely
 enabling reporting while shading is OFF can return an identity map.
 Other processing requests and the original RAW_SENSOR samples are unchanged.
-The separate legacy Uniformity Capture app retains its previous request policy.
 
 Each original remains the exact DngCreator output. DngCreator embeds the actual
 map in OpcodeList2 as four Bayer `GainMap` operations (opcode 9). The hashed

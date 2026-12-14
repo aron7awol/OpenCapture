@@ -14,10 +14,9 @@ lag, deferred photo delivery or adaptive quality mode is enabled by this change.
 On-device averaging retains sequential exposures because usable-frame selection
 happens on the phone. The merged performance implementation overlaps inspection
 of one saved frame with the next exposure, drains before a potentially final
-frame, and preserves the exact usable count. The legacy Android measurement app
-also retains its sequential default. An original-only burst captures exactly
-the requested count; streaming can admit one speculative unjudged capture, as
-specified by [original streaming](original-streaming.md).
+frame, and preserves the exact usable count. An original-only burst captures
+exactly the requested count; streaming can admit one speculative unjudged
+capture, as specified by [original streaming](original-streaming.md).
 
 ## Android
 

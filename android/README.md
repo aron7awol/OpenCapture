@@ -51,6 +51,35 @@ Use `gradlew.bat` on Windows. Set `ANDROID_HOME` or `local.properties` with
 Use the existing signing key for in-place updates. CI's temporary debug keys
 are test-only; those APKs must not enter the public update feed.
 
+## Update Feed
+
+The app reads one feed file, named for its application ID:
+`android-updates/io.github.aron7awol.opencapture.json` on this repository's
+releases. `scripts/package_release.py` writes it. Copies published under a
+previous application ID read `android-updates/android.json` instead and
+accept only their own ID there.
+
+## Moving Testers To A New Application ID
+
+Android treats another application ID as another app, so an installed copy
+cannot update into it. One last update of the previous app hands over:
+
+1. Publish the app under the new ID as usual. Its `buildNumber` in
+   `app/build.gradle.kts` must be at least two above the last build
+   published under the previous ID.
+2. Build the hand-over with the same signing key:
+   `./gradlew -PopencaptureHandOverFrom=<previous application ID> assembleRelease`.
+   It is this source under the previous ID, one build number lower.
+3. Package it with `--hand-over-from <previous application ID>` and
+   `--replaces-build <last build published under that ID>`. This writes
+   `android.json`. Publish its versioned APK, then replace `android.json`.
+
+The hand-over build tells its user that the app has moved, downloads the
+new app from the new feed, checks its hash and that it carries the same
+signing certificate, opens Android's installer, and then offers to
+uninstall itself. Settings and permissions are not carried over. Publish
+nothing else to `android.json` afterwards.
+
 ## Details
 
 The phone advertises `_oc-camera._tcp` on TCP 8767. It is an unauthenticated

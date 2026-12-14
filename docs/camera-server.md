@@ -4,6 +4,20 @@ Opt-in iOS capture experiments and the portable benchmark procedure are specifie
 in [iOS capture benchmarks](ios-capture-benchmarks.md). These change no defaults;
 physical-device verification is pending.
 
+## Android Stabilization (Development)
+
+Initial idle preview, automatic setup, locked preview and RAW requests use the
+same OIS/electronic-stabilization OFF policy when OFF is advertised and writable.
+Retained controls cannot override that policy. Setup waits within its existing
+deadline for the actual supported stabilization controls to report OFF; missing
+readback is not treated as OFF. Full-exposure readback and RAW control checks
+also enforce it, including reused manual controls and Samsung scheduling modes.
+Unsupported controls are neither requested nor required. Initial preview events
+retain actual states and comparisons, plus the first matching OFF readback.
+This does not interpret proprietary Samsung stabilization keys or establish that
+stabilization caused previously reported jitter/failures. Physical verification
+remains required.
+
 ## Motion Continuity (Development)
 
 Info and state optionally include `motion`: `schemaVersion:1`, `instanceID`,
@@ -403,6 +417,15 @@ exposure forms, gallery or pairing UI. Keep awake while serving. Foreground exit
 ends the session; reopening starts a fresh server. No background camera service.
 ## Samsung RAW ISO readback
 
+Development Android automatic setup (excluding Samsung vendor-helper modes)
+limits metered ISO to the camera's manual range. When ISO changes, it scales
+shutter time inversely within the advertised shutter and frame limits and
+30-second protocol cap. Setup diagnostics record `autoIsoAdjustment` when
+applied. Explicit ISO/shutter pairs are never rescaled. After the settle
+interval, four or more consecutive identical ISO-only mismatches spanning at
+least 500 ms stop manual preview early (`persistentIsoMismatchCount`).
+This does not relax preview tolerance or replace RAW verification.
+
 On supported Samsung Bayer paths a bounded, ISO-only preview/still mismatch
 can trigger a second RAW at exactly the same settings. The extra image is
 used only to verify readback. A verified offset is recorded per original
@@ -410,6 +433,9 @@ in `captureDiagnostics.stillIsoVerification` (policy `repeat-raw-iso-v1`,
 requested, baseline and repeat ISO, and the two sensor timestamps in ns).
 The submitted ISO is unchanged and the native ISO is always the actual
 still result. This reports control repeatability, not physical gain accuracy.
+Development also enables this check for plain Samsung `raw-jpeg-still`:
+both requests target RAW and JPEG in the same still session; only matched
+RAW results verify ISO. Neither Samsung vendor-helper mode opts in.
 Experimental Camera2 shooting mode 5 requires an advertised session key
 (`camera2SessionMode5: true` in camera capabilities) and
 is independent of the Samsung vendor-helper paths.

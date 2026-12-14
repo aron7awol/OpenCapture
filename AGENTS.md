@@ -64,7 +64,8 @@ Camera traffic never follows HTTP redirects. Public hosts require HTTPS;
 private IPv4/.local HTTP is a clearly identified trusted-LAN pilot only.
 Upload hashes protect integrity/idempotency, not authenticity over HTTP.
 Public iOS updates use HTTPS and AltStore; do not build a self-installing IPA path.
-Android updates use the dedicated GitHub `android-updates/android.json` feed,
+Android updates use a GitHub feed file named for the application ID under
+`android-updates/` (`android.json` there serves only a previous ID),
 verified APK hashes/package/version and installed signing-key continuity.
 Do not send controller credentials to update hosts. Android requires system
 installer confirmation. CI's temporary debug keys must never sign feed releases.

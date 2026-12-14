@@ -4,6 +4,23 @@ Opt-in iOS capture experiments and the portable benchmark procedure are specifie
 in [iOS capture benchmarks](ios-capture-benchmarks.md). These change no defaults;
 physical-device verification is pending.
 
+## Android Stabilization Continuity (Development)
+
+JVM policy tests cover advertised/writable OFF, unsupported controls, missing
+readback, delayed ON-to-OFF results, electronic preview stabilization and later
+RAW state regressions. Build both shared camera consumers after changes.
+
+Physical S20 check: cold-start OpenCapture on a fixed tripod, retain diagnostics
+for initial aiming preview and one bounded capture at known-working controls.
+Compare `preview_first_result`, `preview_stabilization_off`, auto/manual setup
+comparisons and RAW checks. Repeat using the previously working Samsung mode
+and after capture recovery. Supported controls must report OFF, not merely be
+requested OFF. Check whether jitter/alignment repeatability changes; do not
+infer mechanical lens stability solely from metadata. Missing/ignored supported
+controls must time out with stabilization detail and preserve diagnostics;
+unsupported controls must not prevent capture. No phone result is claimed by
+the software tests.
+
 ## Experimental Samsung / RAW + JPEG Sessions (Unreleased)
 
 Software checks cover mode validation, no-lookahead behavior, capability gates,
@@ -220,9 +237,8 @@ cancellation before/after writer completion, errors/background/lens changes,
 late completion, stale callback ownership, incomplete metadata and actual
 control/transform/crop/stabilization/processing/lens mismatches.
 
-Run Android assembleDebug, lint, debug/release unit tests and the legacy app
-build (it shares the DNG helper). Verify the standalone Android allowlisted
-export builds with the new helper/test. Software results are separate from
+Run Android assembleDebug, lint and debug/release unit tests. Verify the
+standalone Android allowlisted export builds with the new helper/test. Software results are separate from
 device checks; inspect the APK package, version and signing certificate before
 handing it off. Battery fields in info/state are independent OS reads: compare
 with the phone UI, charging/unplugged, and unknown-state handling.
@@ -274,8 +290,8 @@ Run the new Swift pipeline tests, updated Android/Swift stream reservation and
 session-lifetime fixtures, normal platform builds/lint and exported-source
 builds on the equipped PCs. Physical N=1/6/18 original/streamed tests must verify
 actual overlap, identity, counts, reader/buffer integrity and post-cancellation
-recovery. Averaging and legacy Android keep sequential exposures; averaging
-may overlap inspection of one saved frame with the following exposure.
+recovery. Averaging keeps sequential exposures; it may overlap inspection of
+one saved frame with the following exposure.
 
 ## Capture Performance Follow-Up
 

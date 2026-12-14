@@ -61,8 +61,11 @@ The script verifies APK signature/package/version, then writes APK, update
 manifest, release metadata, hashes, GPL license and build instructions.
 Publish on a new `android-vVERSION-bBUILD` release with `--latest=false` so
 iOS's latest-release AltStore source is preserved. Once those assets are
-downloadable, replace only `android.json` on the separate `android-updates`
+downloadable, replace only the feed file the script wrote
+(`io.github.aron7awol.opencapture.json`) on the separate `android-updates`
 release, also with `--latest=false`. Never replace an existing versioned APK.
+`android.json` there belongs to copies under a previous application ID and
+receives only a hand-over build; see the Android README.
 
 Android's legacy tag spelling is a compatibility contract: installed updaters
 construct and require that exact APK URL. Do not change it to a cleaner-looking

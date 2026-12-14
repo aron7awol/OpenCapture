@@ -18,7 +18,28 @@ def signer_digest(output):
     return digests.pop()
 
 
-def package(apk, output, sdk):
+APPLICATION_ID = "io.github.aron7awol.opencapture"
+# The feed file copies of a previous application ID read. Only a hand-over
+# build is ever published there again.
+PREVIOUS_FEED = "android.json"
+
+
+def feed_plan(package_name, build, hand_over_from=None, replaces_build=None):
+    """Return (feed file name, is hand-over) or raise for an APK that must not be published."""
+    if hand_over_from is None:
+        if replaces_build is not None:
+            raise ValueError("--replaces-build is only for a hand-over build")
+        if package_name != APPLICATION_ID:
+            raise ValueError("Not an OpenCapture APK")
+        return APPLICATION_ID + ".json", False
+    if hand_over_from == APPLICATION_ID or package_name != hand_over_from:
+        raise ValueError("Hand-over APK does not carry the previous application ID")
+    if replaces_build is None or build <= replaces_build:
+        raise ValueError("Hand-over build must be newer than the last build published under the previous ID")
+    return PREVIOUS_FEED, True
+
+
+def package(apk, output, sdk, hand_over_from=None, replaces_build=None):
     root = Path(__file__).resolve().parents[1]
     tools = sorted((sdk / "build-tools").iterdir(),
                    key=lambda p: tuple(map(int, p.name.split("."))) if re.fullmatch(r"\d+\.\d+\.\d+", p.name) else (0,))[-1]
@@ -27,9 +48,10 @@ def package(apk, output, sdk):
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     badging = subprocess.check_output([str(aapt), "dump", "badging", str(apk)], text=True)
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging)
-    if not match or match[1] != "com.uniformitycomp.opencapture":
+    if not match:
         raise ValueError("Not an OpenCapture APK")
     version, build = match[3], int(match[2])
+    feed_name, hand_over = feed_plan(match[1], build, hand_over_from, replaces_build)
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or len(version) > 80 or not 1 <= build <= 2_100_000_000:
         raise ValueError("Invalid release version/build")
     minimum = re.search(r"^sdkVersion:'(\d+)'", badging, re.M)
@@ -47,14 +69,16 @@ def package(apk, output, sdk):
                 sha256=digest, downloadUrl=f"https://github.com/aron7awol/OpenCapture/releases/download/{tag}/OpenCapture-android.apk")
     output.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(apk, output / "OpenCapture-android.apk")
-    (output / "android.json").write_text(json.dumps(feed, indent=2) + "\n", encoding="utf-8")
+    (output / feed_name).write_text(json.dumps(feed, indent=2) + "\n", encoding="utf-8")
     release = dict(tag=tag, sourceCommit=commit, sourceUrl=f"https://github.com/aron7awol/OpenCapture/tree/{commit}/android",
-                   signerSha256=certificate, **feed)
+                   signerSha256=certificate, feedFile=feed_name, **feed)
+    if hand_over:
+        release["handOverTo"] = APPLICATION_ID
     (output / "release.json").write_text(json.dumps(release, indent=2) + "\n", encoding="utf-8")
     for source, target in ((root.parent / "LICENSE", "LICENSE"), (root / "README.md", "BUILDING.md"),
                            (root / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")):
         shutil.copyfile(source, output / target)
-    names = ["OpenCapture-android.apk", "android.json", "release.json", "LICENSE", "BUILDING.md", "THIRD_PARTY_NOTICES.md"]
+    names = ["OpenCapture-android.apk", feed_name, "release.json", "LICENSE", "BUILDING.md", "THIRD_PARTY_NOTICES.md"]
     (output / "SHA256SUMS.txt").write_text("".join(f"{hashlib.sha256((output / name).read_bytes()).hexdigest()}  {name}\n" for name in names), encoding="utf-8")
     print(json.dumps(release, indent=2))
 
@@ -64,5 +88,7 @@ if __name__ == "__main__":
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, default=Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or Path.home() / "AppData/Local/Android/Sdk"))
+    parser.add_argument("--hand-over-from", help="previous application ID; packages the last update published under it")
+    parser.add_argument("--replaces-build", type=int, help="last build number published under the previous application ID")
     args = parser.parse_args()
-    package(args.apk.resolve(), args.output.resolve(), args.sdk.resolve())
+    package(args.apk.resolve(), args.output.resolve(), args.sdk.resolve(), args.hand_over_from, args.replaces_build)

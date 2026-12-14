@@ -6,7 +6,7 @@
   "required": ["schemaVersion", "packageName", "versionName", "versionCode", "minSdk", "size", "sha256", "downloadUrl"],
   "properties": {
     "schemaVersion": {"const": 1},
-    "packageName": {"const": "com.uniformitycomp.opencapture"},
+    "packageName": {"const": "io.github.aron7awol.opencapture"},
     "versionName": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$", "maxLength": 80},
     "versionCode": {"type": "integer", "minimum": 1, "maximum": 2100000000},
     "minSdk": {"type": "integer", "minimum": 28, "maximum": 10000},
