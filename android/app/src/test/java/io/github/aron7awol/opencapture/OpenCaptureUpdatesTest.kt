@@ -19,10 +19,11 @@ import io.github.aron7awol.opencapture.OpenCaptureTransportTest.Server
 import io.github.aron7awol.opencapture.OpenCaptureTransportTest.Reply
 
 class OpenCaptureUpdatesTest {
+    private val replacement = "io.github.aron7awol.opencapture"
     private val payload = "synthetic APK bytes for streaming tests"
     private val download = OpenCaptureUpdates.downloadUrl("0.2.1", 3L)
     private fun manifest() = JSONObject().put("schemaVersion", 1)
-        .put("packageName", OpenCaptureUpdates.PACKAGE).put("minSdk", 28)
+        .put("packageName", replacement).put("minSdk", 28)
         .put("downloadUrl", download).put("size", payload.length).put("versionCode", 3).put("versionName", "0.2.1")
         .put("sha256", MessageDigest.getInstance("SHA-256").digest(payload.toByteArray()).joinToString("") { "%02x".format(it) })
 
@@ -35,8 +36,21 @@ class OpenCaptureUpdatesTest {
 
     @Test fun eachApplicationIdReadsItsOwnFeedAndAHandOverBuildReadsItsSuccessors() {
         val releases = "https://github.com/aron7awol/OpenCapture/releases/download/android-updates/"
-        assertEquals(releases + OpenCaptureUpdates.PACKAGE + ".json", OpenCaptureUpdates.FEED_URL)
-        assertTrue(OpenCaptureUpdates.SUCCESSOR.isEmpty())
+        assertEquals(releases + replacement + ".json", OpenCaptureUpdates.FEED_URL)
+        assertEquals(replacement, OpenCaptureUpdates.parse(manifest()).apk.packageName)
+        if (OpenCaptureUpdates.PACKAGE == replacement) {
+            assertTrue(OpenCaptureUpdates.SUCCESSOR.isEmpty())
+            assertEquals(OpenCaptureUpdates.HandOver.None, OpenCaptureUpdates.handOver(false))
+            assertEquals(OpenCaptureUpdates.HandOver.None, OpenCaptureUpdates.handOver(true))
+        } else {
+            assertEquals(replacement, OpenCaptureUpdates.SUCCESSOR)
+            assertEquals(OpenCaptureUpdates.HandOver.InstallSuccessor, OpenCaptureUpdates.handOver(false))
+            assertEquals(OpenCaptureUpdates.HandOver.RemoveThisCopy, OpenCaptureUpdates.handOver(true))
+            try {
+                OpenCaptureUpdates.parse(manifest().put("packageName", OpenCaptureUpdates.PACKAGE))
+                fail("Accepted hand-over package as its own replacement")
+            } catch (_: IllegalArgumentException) {}
+        }
         assertEquals(releases + "org.example.next.json", OpenCaptureUpdates.feedUrl("org.example.next"))
         for (bad in listOf("", "android", "../android", "org.example/next", "Org.Example", "org..example", "org.example.json?x"))
             try { OpenCaptureUpdates.feedUrl(bad); fail("Accepted $bad") } catch (_: IllegalArgumentException) {}
@@ -45,8 +59,6 @@ class OpenCaptureUpdatesTest {
         assertEquals("org.example.next", OpenCaptureUpdates.parse(next, "org.example.next").apk.packageName)
         try { OpenCaptureUpdates.parse(manifest(), "org.example.next"); fail("Accepted own package as successor") } catch (_: IllegalArgumentException) {}
         try { OpenCaptureUpdates.parse(next); fail("Accepted another package as an update") } catch (_: IllegalArgumentException) {}
-                assertEquals(OpenCaptureUpdates.HandOver.None, OpenCaptureUpdates.handOver(false))
-        assertEquals(OpenCaptureUpdates.HandOver.None, OpenCaptureUpdates.handOver(true))
         assertEquals(OpenCaptureUpdates.HandOver.InstallSuccessor, OpenCaptureUpdates.handOver(false, "org.example.next"))
         assertEquals(OpenCaptureUpdates.HandOver.RemoveThisCopy, OpenCaptureUpdates.handOver(true, "org.example.next"))
     }
