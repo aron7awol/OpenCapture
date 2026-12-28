@@ -5,6 +5,15 @@ Install the APK from [Releases](https://github.com/aron7awol/OpenCapture/release
 allow camera access, and leave the app open on your trusted private LAN.
 Select the phone and lens from a compatible desktop controller.
 
+Android 0.4.34 includes experimental manual RAW support for two Huawei
+cameras that omit the Android manual sensor flag. The Honor 9 STF-L09
+(Android 9, rear 0) has adjustable focus. The P30 Lite MAR-LX1A (Android 10,
+rear 3) has fixed focus. Recognition is automatic. Use the default schedule
+or sequential capture, original DNGs and exposures up to one second. The
+first capture after changing controls takes longer while the camera
+discards a transition and checks two fresh RAW results. Full app testing
+on these phones is pending.
+
 The preview fits without scrolling. Stop/Resume and About are below it in
 portrait and beside it in landscape. About includes version and updates.
 Border and center guides are for aiming only and never enter the captures.

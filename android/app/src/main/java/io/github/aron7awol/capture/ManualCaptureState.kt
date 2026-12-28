@@ -184,7 +184,9 @@ internal data class ManualStateReading(
     val exposureNs: Long?, val iso: Int?, val focus: Float?, val gains: List<Float>?,
     val transform: List<Double>?, val crop: List<Int>?, val modes: List<Int?>,
     val opticalStabilization: Int?, val videoStabilization: Int?,
-    val shadingMode: Int?, val shadingMapMode: Int?, val physicalCamera: String?, val lensMoving: Boolean = false
+    val shadingMode: Int?, val shadingMapMode: Int?, val physicalCamera: String?, val lensMoving: Boolean = false,
+    // Some devices use the AUTO control umbrella with AE, AF and AWB individually disabled.
+    val requestedControlMode: Int = 0
 ) {
     /** Same acceptance bounds as manual locking, with every failed field retained. */
     fun controlChecks(expectedExposure: Long, expectedISO: Int, expectedFocus: Float,
@@ -205,7 +207,8 @@ internal data class ManualStateReading(
             focus != null && kotlin.math.abs(focus - expectedFocus) <= focusTolerance)
         listOf("controlMode", "aeMode", "afMode", "awbMode").forEachIndexed { index, field ->
             val actual = modes.getOrNull(index)
-            add(field, 0, actual, 0, actual == 0)
+            val expected = if (index == 0) requestedControlMode else 0
+            add(field, expected, actual, 0, actual == expected)
         }
         listOf("red", "greenEven", "greenOdd", "blue").forEachIndexed { index, channel ->
             val actual = gains?.getOrNull(index)
@@ -233,7 +236,7 @@ internal data class ManualStateReading(
         gains == null || gains.size != 4 || gains.any { !it.isFinite() || it <= 0 } -> "missing_wb"
         transform == null || transform.size != 9 || transform.any { !it.isFinite() } -> "missing_transform"
         crop == null || crop.size != 4 || crop[2] <= crop[0] || crop[3] <= crop[1] -> "missing_crop"
-        modes.size != 5 || modes.any { it != 0 } -> "controls_not_manual"
+        modes != listOf(requestedControlMode, 0, 0, 0, 0) -> "controls_not_manual"
         lensMoving -> "lens_moving"
         else -> null
     }
@@ -254,6 +257,7 @@ internal data class ManualStateReading(
         incomplete()?.let { return "reference_$it" }
         actual.incomplete()?.let { return it }
         return when {
+            requestedControlMode != actual.requestedControlMode -> "control_mode_changed"
             kotlin.math.abs(actual.exposureNs!! - exposureNs!!) > maxOf(10_000L, (exposureNs * .03).toLong()) -> "exposure_changed"
             kotlin.math.abs(actual.iso!! - iso!!) > maxOf(1.0, iso * .05) -> "iso_changed"
             kotlin.math.abs(actual.focus!! - focus!!) > maxOf(.0001f, maximumFocus * .02f) -> "focus_changed"

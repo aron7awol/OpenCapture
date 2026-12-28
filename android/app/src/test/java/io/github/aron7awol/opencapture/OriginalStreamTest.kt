@@ -55,6 +55,36 @@ class OriginalStreamTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun huaweiVerificationCanHoldTwoOriginalsWithoutWaitingForAnUnpublishedVerdict() {
+        val root = Files.createTempDirectory("raw-pair-stream").toFile()
+        try {
+            for (target in listOf(1, 2, 6)) {
+                val stream = OriginalStream(OpenCaptureProtocol.localRequest(target, null, null, null), root, AtomicBoolean())
+                stream.begin(JSONObject(), "start", "fixture")
+                val gate = io.github.aron7awol.capture.HuaweiRawSequence(target, false, -1, 0)
+                val exposure = io.github.aron7awol.capture.MeteredExposure(100_000_000L, 800)
+                for (index in gate.startIndex until target + 1) {
+                    if (index >= 0) assertTrue(stream.tryNext())
+                    val n = (index - gate.startIndex + 1).toLong()
+                    gate.checkIdentity(n, n, n, n, "hash$n")
+                    if (gate.discard(index)) { gate.discarded(); continue }
+                    gate.verifyPair(index, exposure, true)
+                    if (index < 0) continue
+                    if (gate.proof == null) assertEquals(0, stream.state().getJSONArray("frames").length())
+                    for (ready in gate.readyIndices(index)) {
+                        val original = frame(root, ready + 1)
+                        stream.publish(original)
+                        stream.verdict(verdict(original, ready != 0))
+                    }
+                }
+                val result = stream.finish().getJSONObject("streaming")
+                assertEquals(target + 1, result.getInt("attemptedFrames"))
+                assertEquals(target, result.getJSONArray("acceptedIndices").length())
+                assertEquals("complete", result.getString("status"))
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun exactTargetsAndReplacementBudget() {
         for (target in listOf(1,6,18)) for (accept in listOf(true,false)) {
             val root=Files.createTempDirectory("stream-count").toFile()

@@ -6,6 +6,7 @@ import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
 import io.github.aron7awol.capture.DngFrame
 import io.github.aron7awol.capture.DngCapture
+import io.github.aron7awol.capture.HuaweiManual
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,16 +18,20 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
         val c = camera.selectedCharacteristics()
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        val huawei = HuaweiManual.detect(camera.cameraID(), c)
+        val manualExposure = manualSensor || huawei != null
         val manualFocus = (c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f) > 0f
         val iso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val exposure = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-        val usable = DngCapture.isBayer(c) && caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) && manualSensor &&
+        val usable = DngCapture.isBayer(c) && caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) && manualExposure &&
             caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)
         val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR).orEmpty()
         val selected = sizes.filter { it.width.toLong() * it.height <= 13_000_000L }.maxByOrNull { it.width.toLong() * it.height }
             ?: sizes.filter { it.width.toLong() * it.height <= 60_000_000L }.minByOrNull { it.width.toLong() * it.height }
         return JSONObject().put("protocolVersion", 1).put("cameraID", camera.cameraID())
-            .put("captureSchedulingModes", JSONArray(listOf("sequential", "sequential-preview", "sequential-short-preview", "queued-preview") +
+            .put("manualExposureCompatibility", huawei?.let { HuaweiManual.POLICY })
+            .put("captureSchedulingModes", JSONArray(if (huawei != null) listOf("sequential")
+                else listOf("sequential", "sequential-preview", "sequential-short-preview", "queued-preview") +
                 camera.experimentalSchedulingModes()))
             .put("captureStreamingModes", JSONArray(if (usable && selected != null) listOf("originals-v1") else emptyList<String>()))
             .put("camera2SessionMode5", usable && SamsungCamera2Compatibility.sessionModeAvailable(c))
@@ -36,19 +41,19 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
                 OpenCaptureProtocol.samsungCaptureOptions.filter { it != "camera2ShootingMode" } else emptyList<String>()))
             .put("name", "${Build.MANUFACTURER} ${Build.MODEL} / camera ${camera.cameraID()}")
             .put("formats", JSONArray(if (usable && selected != null) listOf("bayerRaw") else emptyList<String>()))
-            .put("frameAveragingModes", JSONArray(if (usable && selected != null && selected.width.toLong()*selected.height <= 13_000_000)
+            .put("frameAveragingModes", JSONArray(if (usable && huawei == null && selected != null && selected.width.toLong()*selected.height <= 13_000_000)
                 listOf(BayerAverage.MODE) else emptyList<String>()))
             .put("minISO", iso?.lower).put("maxISO", iso?.upper)
             .put("minExposureSeconds", exposure?.lower?.div(1e9)).put("maxExposureSeconds", exposure?.upper?.div(1e9)?.coerceAtMost(30.0))
-            .put("experimentalMaxExposureSeconds", if (usable) OpenCaptureProtocol.EXPERIMENTAL_EXPOSURE_SECONDS else JSONObject.NULL)
-            .put("manualExposure", manualSensor).put("manualFocus", manualFocus)
+            .put("experimentalMaxExposureSeconds", if (usable && huawei == null) OpenCaptureProtocol.EXPERIMENTAL_EXPOSURE_SECONDS else JSONObject.NULL)
+            .put("manualExposure", manualExposure).put("manualFocus", manualFocus)
             .put("manualWhiteBalance", usable).put("maxWhiteBalanceGain", 64)
             .put("maxPhotoWidth", selected?.width ?: 0).put("maxPhotoHeight", selected?.height ?: 0)
             .put("rawSizes", JSONArray(sizes.map { "${it.width}x${it.height}" }))
             .put("rawLensShadingApplied", c.get(CameraCharacteristics.SENSOR_INFO_LENS_SHADING_APPLIED) ?: JSONObject.NULL)
             .put("rawShadingPolicy", "camera2-dng-gain-map-v1")
             .put("lensShadingMapRequested", DngCapture.lensShadingMode(c) != null)
-            .put("diagnosticShadingModes", JSONArray(if (usable && selected != null) DngCapture.diagnosticShadingModes(c) else emptyList<String>()))
+            .put("diagnosticShadingModes", JSONArray(if (usable && huawei == null && selected != null) DngCapture.diagnosticShadingModes(c) else emptyList<String>()))
             .put("osVersion", "Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             .put("appVersion", BuildConfig.VERSION_NAME).put("appBuild", BuildConfig.VERSION_CODE.toString())
             .put("deviceID", deviceId).put("operations", JSONArray(if (usable) listOf("capture", "applyControls") else emptyList<String>()))
@@ -102,6 +107,7 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
         }
         camera.events.record("preview_wait_ended", camera.runtimeEvidence())
         val cap = OpenCaptureProtocol.captureCapabilities(capabilities(), request)
+        val huawei = cap.optString("manualExposureCompatibility") == HuaweiManual.POLICY
         val diagnosticShading = OpenCaptureProtocol.diagnosticShading(request)
         require(diagnosticShading == null || (0 until cap.getJSONArray("diagnosticShadingModes").length()).any {
             cap.getJSONArray("diagnosticShadingModes").getString(it) == diagnosticShading
@@ -120,7 +126,8 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
         val isoRange = requireNotNull(c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE))
         val exposureRange = requireNotNull(c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE))
         require(settings.iso == null || isoRange.contains(settings.iso)) { "ISO is outside this camera's range" }
-        require(OpenCaptureProtocol.acceptsExposure(settings.exposureNs, exposureRange.lower, exposureRange.upper)) {
+        require(if (huawei) settings.exposureNs == null || exposureRange.contains(settings.exposureNs)
+            else OpenCaptureProtocol.acceptsExposure(settings.exposureNs, exposureRange.lower, exposureRange.upper)) {
             "Exposure is outside the reported and bounded experimental ranges"
         }
         val controlOnly = request.optString("operation") == "applyControls"
@@ -223,7 +230,7 @@ class OpenCaptureCamera(private val camera: CameraController, private val device
             val sequence = camera.captureDngOriginals(settings, count, directory, cancel,
                 stream?.limit ?: selection?.maxAttempts ?: count,
                 stream?.let { { it.next() } } ?: selection?.let { { needsAverage() } },
-                overlap = OpenCaptureProtocol.overlap(request, selection != null, stream != null),
+                overlap = !huawei && OpenCaptureProtocol.overlap(request, selection != null, stream != null),
                 keepPreviewRunning = OpenCaptureProtocol.keepPreviewRunning(request),
                 vendorCamera = OpenCaptureProtocol.vendorCamera(request),
                 samsungCamera2 = OpenCaptureProtocol.samsungCamera2(request),

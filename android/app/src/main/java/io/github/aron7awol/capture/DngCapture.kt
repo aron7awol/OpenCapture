@@ -104,13 +104,14 @@ internal class DngCapture(
     private val latestPreviewDuringStills = AtomicReference<TotalCaptureResult?>()
     private val timeline = CaptureTimeline()
     private val shadingEvidence = LensShadingDiagnostics()
+    private val huawei = HuaweiManual.detect(camera.id, characteristics)
 
     private fun newRequest(template: Int) = camera.createCaptureRequest(template).also {
         configureRequest?.invoke(it)
     }
 
     private fun applyManual(builder: CaptureRequest.Builder, value: DngLockedSettings) {
-        applyLocked(builder, value, characteristics, reportLensShading, omitFrameDurationOverride, useDriverShadingDefaults, diagnosticShadingMode)
+        applyLocked(builder, value, characteristics, reportLensShading, omitFrameDurationOverride, useDriverShadingDefaults, diagnosticShadingMode, huawei)
         configureFocus?.invoke(builder, value.focusDiopters)
     }
 
@@ -119,7 +120,8 @@ internal class DngCapture(
     }
     private fun checkpoint(index: Int, stage: String, fields: Map<String, Any> = emptyMap(),
                            at: Long = SystemClock.elapsedRealtimeNanos()) {
-        record("raw_request_checkpoint", timeline.mark(index+1, stage, at, fields))
+        // Negative tags are setup-only. They must never occupy an original's timeline slot.
+        if (index >= 0) record("raw_request_checkpoint", timeline.mark(index+1, stage, at, fields))
     }
     private fun shading(result: TotalCaptureResult, source: String) {
         runCatching {
@@ -267,11 +269,21 @@ internal class DngCapture(
         arrivalLimit = maxOf(2, window)
         val caps = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         require(caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) &&
-            caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) &&
+            (caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) || huawei != null) &&
             caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)) {
             "This camera must support RAW, manual sensor and manual post-processing controls"
         }
         require(isBayer(characteristics)) { "This camera does not advertise an RGB Bayer sensor" }
+        if (huawei != null) {
+            require(reader.width == huawei.width && reader.height == huawei.height &&
+                reportLensShading && !keepPreviewRunning && !overlap && stillJpegReader == null &&
+                diagnosticShadingMode == null && !omitFrameDurationOverride && !verifyStillIsoOffset) {
+                "Huawei compatibility requires sequential RAW originals with the tested camera configuration"
+            }
+            require(!huawei.fixedFocus || settings.focusFraction == null || settings.focusFraction == 0f) {
+                "This Huawei RAW camera has fixed focus"
+            }
+        }
         val minFocus = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         // Exposure-only changes retain verified manual color state, but must
         // obtain fresh manual readback. Omitted controls still mean auto.
@@ -303,6 +315,14 @@ internal class DngCapture(
             "previousLockedAvailable" to (previousLocked != null),
             "setupStartedElapsedNs" to SystemClock.elapsedRealtimeNanos())
         fast?.let { setup["reusedVerification"] = it.provenance() }
+        val huaweiSequence = huawei?.let {
+            HuaweiRawSequence(count, fast?.source == "previous_completed_still",
+                fast?.frameNumber ?: -1L, fast?.sensorTimestampNs ?: 0L)
+        }
+        if (huaweiSequence != null) {
+            setup["manualExposureCompatibility"] = HuaweiManual.POLICY
+            setup["rawTransitionRequired"] = huaweiSequence.transition
+        }
         exposureSource?.let {
             setup["retainedColorState"] = it.provenance()
             setup["automaticColorSetupSkipped"] = true
@@ -385,6 +405,7 @@ internal class DngCapture(
                 auto.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                 val modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
                 val autoFocusMode = when {
+                    huawei?.fixedFocus == true -> CaptureRequest.CONTROL_AF_MODE_OFF
                     modes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                     modes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
                     else -> CaptureRequest.CONTROL_AF_MODE_OFF
@@ -394,12 +415,13 @@ internal class DngCapture(
                 // A fully specified job never meters a new exposure on the next display pattern.
                 settings.exposureNs?.let {
                     auto.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-                    applyExposure(auto, ShortPreviewExposure.exposure(it, shortPreviewExposure), characteristics, omitFrameDurationOverride)
+                    applyExposure(auto, ShortPreviewExposure.exposure(it, shortPreviewExposure), characteristics,
+                        omitFrameDurationOverride, huawei != null)
                 }
                 settings.iso?.let { auto.set(CaptureRequest.SENSOR_SENSITIVITY, it) }
                 settings.focusFraction?.let {
                     auto.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-                    auto.set(CaptureRequest.LENS_FOCUS_DISTANCE, it * minFocus)
+                    if (huawei?.fixedFocus != true) auto.set(CaptureRequest.LENS_FOCUS_DISTANCE, it * minFocus)
                 }
                 // AE may meter a new scene while explicit focus/WB retain the
                 // color transform established by the previous healthy setup.
@@ -473,6 +495,9 @@ internal class DngCapture(
                     settings.focusFraction?.times(minFocus) ?: requireNotNull(observed.get(CaptureResult.LENS_FOCUS_DISTANCE)),
                     gains, requireNotNull(observed.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)) { "Missing color transform" })
             }
+            if (huawei != null) require(locked.exposureNs in HuaweiManual.EXPOSURE && locked.iso in huawei.iso) {
+                "Exposure or ISO is outside the Huawei manual range"
+            }
             setup["lockedControls"] = lockedReading(locked)
             prepareFocus?.invoke(observed, locked.focusDiopters)
             diagnosticEvent?.invoke("manual_lock_selected", mapOf("controls" to lockedReading(locked),
@@ -507,6 +532,8 @@ internal class DngCapture(
                     if (!manualReadbackReported && observed.request.tag === lockTag) {
                         diagnosticEvent?.invoke("manual_first_result", setupReading(observed))
                         manualReadbackReported = true
+                        // The first callback can still describe the preceding request, even with AE off.
+                        if (huawei != null) continue
                     }
                     val retainedReference = (exposureSource?.previewActual ?: exposureSource?.actual)
                         ?.copy(exposureNs = previewLocked.exposureNs, iso = locked.iso)
@@ -769,8 +796,8 @@ internal class DngCapture(
                     timing["useDriverShadingDefaults"] = useDriverShadingDefaults
                     timing["requestSubmittedElapsedNs"] = SystemClock.elapsedRealtimeNanos()
                     // A stopped repeating stream can still have integrations in flight on the first still.
-                    val requestDeadline = deadline("raw_${index+1}", locked.exposureNs,
-                        if (keepPreviewRunning || index == 0) previewExposureNs else 0,
+                    val requestDeadline = deadline(if (index < 0) "raw_setup" else "raw_${index+1}", locked.exposureNs,
+                        if (keepPreviewRunning || index <= 0) previewExposureNs else 0,
                         pendingStills = submittedStills - completedStills + 1)
                     stillDeadlines[index] = requestDeadline
                     timing["timeoutPolicy"] = CaptureWaitPolicy.POLICY
@@ -789,8 +816,11 @@ internal class DngCapture(
                 // Submitted stills whose image has not been taken yet, in request order.
                 val ahead = java.util.ArrayDeque<ConcurrentHashMap<String, Any>>()
                 var next = 0
-                for (index in 0 until maxAttempts) {
-                    if (ahead.isEmpty()) {
+                for (index in (huaweiSequence?.startIndex ?: 0) until maxAttempts) {
+                    if (index < 0) {
+                        // No original reservation, file or output index for setup-only exposures.
+                        ahead.add(submit(index, false))
+                    } else if (ahead.isEmpty()) {
                         if (needsMore != null && !needsMore()) break
                         ahead.add(submit(next++, false))
                     }
@@ -815,9 +845,23 @@ internal class DngCapture(
                         val result = matchedResult(image.timestamp, requestDeadline)
                         check(callbackGate.accepts(result.request.tag) &&
                             (result.request.tag as? CaptureCallbackGate.Tag)?.index == index) { "RAW image/result identity mismatch" }
+                        if (huaweiSequence != null) {
+                            huaweiSequence.checkIdentity(result.frameNumber, image.timestamp,
+                                timing["captureStartedFrameNumber"] as? Long, timing["captureStartedSensorTimestampNs"] as? Long,
+                                arrival.samples["sampleSha256"] as? String)
+                            if (huaweiSequence.discard(index)) {
+                                // On these cameras even a matching first readback cannot prove fresh pixels.
+                                huaweiSequence.discarded()
+                                record("raw_transition_discarded", mapOf("policy" to HuaweiManual.POLICY,
+                                    "requestedExposureNs" to locked.exposureNs, "requestedISO" to locked.iso,
+                                    "actual" to setupReading(result), "imageTimestampNs" to image.timestamp))
+                                completedStills++
+                                continue
+                            }
+                        }
                         observed = result // Always a current result, never cached setup evidence.
                         checkpoint(index, "imageMatched", mapOf("imageTimestampNs" to image.timestamp), arrival.elapsedNs)
-                        shading(result, "raw_${index+1}")
+                        shading(result, if (index < 0) "raw_control_probe" else "raw_${index+1}")
                         if (reportLensShading) {
                             check(vendorFocusReady?.invoke(result) != false) { "Samsung vendor focus position was not honored in RAW capture" }
                             var checks = controlChecks(result, locked, minFocus)
@@ -871,15 +915,16 @@ internal class DngCapture(
                                     comparedState, minFocus, requestedTransform, referenceIsPreview)
                             timing["manualStateReferenceSource"] = if (referenceIsPreview) "manual_preview" else "completed_still"
                             if (mismatch != null) {
+                                val fatal = huawei != null || isoProof != null || fast != null || mismatch == "still_controls_not_honored"
                                 diagnosticEvent?.invoke("manual_state_mismatch", mapOf("detail" to mismatch,
-                                    "fatal" to (isoProof != null || fast != null || mismatch == "still_controls_not_honored"),
+                                    "fatal" to fatal,
                                     "requestIndex" to index + 1, "imageTimestampNs" to image.timestamp,
                                     "lockedControls" to lockedReading(locked), "checks" to checks,
                                     "submittedRequest" to requestReading(result.request),
                                     "actual" to setupReading(result),
                                     "referenceSource" to timing["manualStateReferenceSource"]!!,
                                     "reference" to (stillReference?.diagnosticFields() ?: "missing")))
-                                if (isoProof != null || fast != null || mismatch == "still_controls_not_honored") throw ManualStateMismatch(mismatch)
+                                if (fatal) throw ManualStateMismatch(mismatch)
                                 verificationUnavailable = mismatch
                             } else {
                                 if (referenceIsPreview && stillReference?.difference(actualState, minFocus) == "transform_changed") {
@@ -905,6 +950,17 @@ internal class DngCapture(
                             timing["requestSubmittedElapsedNs"] as Long, arrival.elapsedNs,
                             requireNotNull(result.get(CaptureResult.SENSOR_EXPOSURE_TIME)), image.timestamp,
                             characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ?: 0)
+                        if (huaweiSequence != null) {
+                            huaweiSequence.verifyPair(index, MeteredExposure(
+                                requireNotNull(result.get(CaptureResult.SENSOR_EXPOSURE_TIME)),
+                                requireNotNull(result.get(CaptureResult.SENSOR_SENSITIVITY))),
+                                (timing["timingIntegrity"] as? Map<*, *>)?.get("status") == "passed")
+                            if (index < 0) {
+                                record("raw_control_probe", setupReading(result))
+                                completedStills++
+                                continue
+                            }
+                        }
                         timing["acquisitionSamplingEndedElapsedNs"] = arrival.sampledElapsedNs
                         timing["imageResultMatchedElapsedNs"] = SystemClock.elapsedRealtimeNanos()
                         timing["imageQueueDepthAtArrival"] = arrival.queueDepth
@@ -979,8 +1035,22 @@ internal class DngCapture(
                     latestPreviewDuringStills.get()?.let { timing["latestPreviewDuringStills"] = setupReading(it) }
                     val recorded = frame.copy(diagnostics = timing.toMap())
                     frames.add(recorded)
-                    onFrame(recorded)
+                    if (huaweiSequence?.transition != true) {
+                        onFrame(recorded)
+                        continue
+                    }
+                    // For a new Huawei lock, hold the first closed DNG until the second
+                    // independent still verifies it. A one-frame request used a control probe.
+                    for (ready in huaweiSequence.readyIndices(index)) {
+                        check()
+                        val proof = requireNotNull(huaweiSequence.proof)
+                        if (ready == 0) record("raw_manual_pair_verified", proof)
+                        val original = frames[ready]
+                        frames[ready] = original.copy(diagnostics = original.diagnostics + ("manualRawVerification" to proof))
+                        onFrame(frames[ready])
+                    }
                 }
+                check(huaweiSequence?.transition != true || huaweiSequence.proof != null) { "Huawei verification pair was incomplete" }
             }
             check()
             val sequence = DngSequence(locked, requireNotNull(observed) { "No fresh capture result" }, frames).also {
@@ -1027,7 +1097,8 @@ internal class DngCapture(
         result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE), result.get(CaptureResult.CONTROL_VIDEO_STABILIZATION_MODE),
         result.get(CaptureResult.SHADING_MODE), result.get(CaptureResult.STATISTICS_LENS_SHADING_MAP_MODE),
         if (android.os.Build.VERSION.SDK_INT >= 29) result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
-        result.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_MOVING)
+        result.get(CaptureResult.LENS_STATE) == CaptureResult.LENS_STATE_MOVING,
+        requestedControlMode = manualControlMode(huawei))
 
     /** Small metadata-only snapshots; never substitute these maps for a still's actual map. */
     private fun setupReading(result: TotalCaptureResult): Map<String, Any> {
@@ -1126,15 +1197,19 @@ internal class DngCapture(
             CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG,
             CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR)
 
+        private fun manualControlMode(huawei: HuaweiManual?) =
+            if (huawei == null) CaptureRequest.CONTROL_MODE_OFF else CaptureRequest.CONTROL_MODE_AUTO
+
         fun applyLocked(builder: CaptureRequest.Builder, value: DngLockedSettings, c: CameraCharacteristics,
                         reportLensShading: Boolean = false, omitFrameDurationOverride: Boolean = false,
-                        useDriverShadingDefaults: Boolean = false, diagnosticShadingMode: String? = null) {
-            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF)
+                        useDriverShadingDefaults: Boolean = false, diagnosticShadingMode: String? = null,
+                        huawei: HuaweiManual? = null) {
+            builder.set(CaptureRequest.CONTROL_MODE, manualControlMode(huawei))
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            applyExposure(builder, value.exposureNs, c, omitFrameDurationOverride)
+            applyExposure(builder, value.exposureNs, c, omitFrameDurationOverride, huawei != null)
             builder.set(CaptureRequest.SENSOR_SENSITIVITY, value.iso)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, value.focusDiopters)
+            if (huawei?.fixedFocus != true) builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, value.focusDiopters)
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             builder.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
             builder.set(CaptureRequest.COLOR_CORRECTION_GAINS, value.gains)
@@ -1148,11 +1223,11 @@ internal class DngCapture(
         }
 
         private fun applyExposure(builder: CaptureRequest.Builder, exposureNs: Long, c: CameraCharacteristics,
-                                  omitFrameDurationOverride: Boolean = false) {
+                                  omitFrameDurationOverride: Boolean = false, matchShutter: Boolean = false) {
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
             if (!omitFrameDurationOverride && c.availableCaptureRequestKeys.contains(CaptureRequest.SENSOR_FRAME_DURATION)) {
                 // Do not leave a short template frame duration competing with a long manual shutter.
-                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(exposureNs, 33_333_333L))
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, if (matchShutter) exposureNs else maxOf(exposureNs, 33_333_333L))
             }
         }
 

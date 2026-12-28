@@ -9,6 +9,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.os.Build
 import io.github.aron7awol.capture.DngCapture
+import io.github.aron7awol.capture.HuaweiManual
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -29,6 +30,7 @@ internal object CameraCapabilityReport {
         val ev = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
         val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
         return JSONObject().put("cameraID", id)
+            .put("manualExposureCompatibility", HuaweiManual.detect(id, c)?.let { HuaweiManual.POLICY })
             .put("samsungCompatibility", SamsungCaptureCompatibility.diagnostics(c))
             .put("hardwareLevel", c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ?: JSONObject.NULL)
             .put("colorFilterArrangement", c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: JSONObject.NULL)

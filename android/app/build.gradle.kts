@@ -10,7 +10,7 @@ plugins {
 val newApplicationId = "io.github.aron7awol.opencapture"
 val handOverFrom = providers.gradleProperty("opencaptureHandOverFrom").orNull?.trim().orEmpty()
 require(handOverFrom != newApplicationId) { "opencaptureHandOverFrom must be the previous application ID" }
-val buildNumber = 42
+val buildNumber = 43
 
 android {
     namespace = "io.github.aron7awol.opencapture"
@@ -20,7 +20,7 @@ android {
         minSdk = 28
         targetSdk = 36
         versionCode = if (handOverFrom.isEmpty()) buildNumber else buildNumber - 1
-        versionName = "0.4.33"
+        versionName = "0.4.34"
         buildConfigField("String", "SUCCESSOR_PACKAGE", if (handOverFrom.isEmpty()) "\"\"" else "\"$newApplicationId\"")
     }
     if (handOverFrom.isNotEmpty()) {

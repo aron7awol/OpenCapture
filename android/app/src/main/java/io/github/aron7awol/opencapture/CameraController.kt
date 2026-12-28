@@ -19,6 +19,7 @@ import io.github.aron7awol.capture.DngFrame
 import io.github.aron7awol.capture.DngLockedSettings
 import io.github.aron7awol.capture.DngSequence
 import io.github.aron7awol.capture.DngSettings
+import io.github.aron7awol.capture.HuaweiManual
 import io.github.aron7awol.capture.PreviewGeometry
 import io.github.aron7awol.capture.DngVerifiedState
 import io.github.aron7awol.capture.ManualCaptureCache
@@ -319,8 +320,9 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
             pendingOpenCancel?.set(true)
             pendingOpenCancel = openCancel
             val id = selectedCameraId ?: selectBestCamera()
-            val map = cameraManager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val characteristics = cameraManager.getCameraCharacteristics(id)
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val huawei = HuaweiManual.detect(id, characteristics)
             val rawSizes = map?.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty().toList()
             rawSize = rawSizes.filter { it.width.toLong() * it.height <= 13_000_000L }.maxByOrNull { it.width.toLong() * it.height }
                     ?: rawSizes.filter { it.width.toLong() * it.height <= 60_000_000L }.minByOrNull { it.width.toLong() * it.height }
@@ -330,7 +332,9 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
                 ?: map?.getOutputSizes(SurfaceTexture::class.java)?.firstOrNull()
             if (rawSize != null) {
                 val sizes = map?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
-                PreviewGeometry.choose(sizes.map { PreviewGeometry.Size(it.width, it.height) }, rawSize!!.width, rawSize!!.height)
+                val tested = if (huawei != null) sizes.firstOrNull { it.width == 960 && it.height == 720 } else null
+                if (tested != null) previewSize = tested
+                else PreviewGeometry.choose(sizes.map { PreviewGeometry.Size(it.width, it.height) }, rawSize!!.width, rawSize!!.height)
                     ?.let { previewSize = Size(it.width, it.height) }
             }
             if (rawSize == null) {
@@ -340,7 +344,7 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
             }
 
             rawReader?.close()
-            rawReader = rawSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, 4) }
+            rawReader = rawSize?.let { newRawReader(it, huawei) }
 
             cameraManager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -398,6 +402,9 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
         }
     }
 
+    private fun newRawReader(size: Size, huawei: HuaweiManual?) =
+        ImageReader.newInstance(size.width, size.height, ImageFormat.RAW_SENSOR, if (huawei != null) 2 else 4)
+
     fun startPreview(textureView: TextureView, onError: (String) -> Unit = {}) {
         sessionGeneration++
         events.record("preview_configure_requested", runtimeEvidence())
@@ -416,7 +423,7 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
 
         try {
             val reader = rawReader ?: requireNotNull(rawSize).let {
-                ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, 4).also { replacement -> rawReader = replacement }
+                newRawReader(it, HuaweiManual.detect(camera.id, selectedCharacteristics())).also { replacement -> rawReader = replacement }
             }
             previewSession?.close()
             previewSession = null
@@ -486,9 +493,12 @@ class CameraController(private val context: Context, val events: CameraDiagnosti
             CaptureRequest.CONTROL_AF_MODE_OFF).firstOrNull { it in modes }
             ?: error("Camera advertises no supported preview focus mode")
         builder.set(CaptureRequest.CONTROL_AF_MODE, previewAfMode)
-        dngPreviewControls?.let { DngCapture.applyLocked(builder,
-            it.copy(exposureNs=io.github.aron7awol.capture.ShortPreviewExposure.exposure(it.exposureNs, shortPreview)),
-            selectedCharacteristics(), reportLensShading = true) }
+        dngPreviewControls?.let {
+            val c = selectedCharacteristics()
+            DngCapture.applyLocked(builder,
+                it.copy(exposureNs=io.github.aron7awol.capture.ShortPreviewExposure.exposure(it.exposureNs, shortPreview)),
+                c, reportLensShading = true, huawei = HuaweiManual.detect(camera.id, c))
+        }
         DngCapture.applyStabilizationOff(builder, selectedCharacteristics())
         var stabilizationReported = false
         session.setRepeatingRequest(builder.build(), object : CameraCaptureSession.CaptureCallback() {

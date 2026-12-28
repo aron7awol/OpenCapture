@@ -1,5 +1,25 @@
 # Verification and Device Test Plan
 
+## Huawei manual RAW trial (Android 0.4.34)
+
+On [both supported cameras](camera-server.md#huawei-manual-raw-trial-android-0434-build-43)
+test a fixed scene under steady lighting. Start with automatic
+`applyControls`, then hold the returned focus and white balance. Use
+100 ms at ISO 800, then 400 and 800 ms at ISO 100. Check all of the following.
+
+- Controls-only jobs create no photo. Check fresh preview readback, including
+  individual AE, AF and AWB modes and actual gains on the subsequent RAWs.
+- Request one original and then a six-frame stream at a changed exposure.
+  Check [transition verification](raw-diagnostics.md#huawei-manual-raw),
+  distinct timestamps, exact counts and unmodified DNG decoding. Reject one
+  streamed frame and check that its replacement stays within the attempt cap.
+- Repeat a fully specified capture with identical controls. Check reuse and
+  fresh per-frame metadata. Change ISO, cancel mid-capture and reopen the
+  camera in separate trials. Each must cause a new transition check.
+- Confirm fixed focus on MAR-LX1A and adjustable focus on STF-L09. Check
+  that unsupported modes and exposures above one second are rejected.
+  Other cameras lacking manual sensor support must stay ineligible.
+
 Opt-in iOS capture experiments and the portable benchmark procedure are specified
 in [iOS capture benchmarks](ios-capture-benchmarks.md). These change no defaults;
 physical-device verification is pending.

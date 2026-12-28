@@ -1,5 +1,14 @@
 # OpenCapture Protocol 1
 
+## Android manual RAW compatibility
+
+The optional camera capability `manualExposureCompatibility` identifies an
+app-side exception to Android's static manual sensor declaration. See the
+[Huawei trial](camera-server.md#huawei-manual-raw-trial-android-0434-build-43)
+for `huawei-manual-raw-v1`. Use the advertised operations, formats, ranges
+and scheduling modes. Controllers cannot request the exception or enable
+it on another lens. Requests, frame indices and original receipts are unchanged.
+
 ## Android Shading Comparison (Development)
 
 Selected Android cameras can advertise `diagnosticShadingModes`, a subset of

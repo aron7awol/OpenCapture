@@ -3,6 +3,30 @@
 iOS and Android have different native capture APIs and therefore different
 diagnostic scopes. Do not relabel one platform's checks as the other's.
 
+## Huawei manual RAW
+
+For [these two cameras](camera-server.md#huawei-manual-raw-trial-android-0434-build-43),
+`captureSetup.rawTransitionRequired` means the first RAW after setup
+is discarded even if its reported controls look correct. Some first
+results describe the preceding exposure while the pixels already reflect
+the new exposure. The first exposure after AE can also have stale pixels.
+Never pair that image with another result.
+
+Check `raw_transition_discarded` and `raw_manual_pair_verified`. Every
+RAW is matched by request, frame and start/result/image timestamps.
+The two subsequent frames must have distinct samples, valid timing, the
+requested manual controls within the usual tolerances and identical
+actual shutter and ISO. Their timestamps and the discarded timestamp
+are recorded in `captureDiagnostics.manualRawVerification`. This evidence
+belongs to setup. The original's own sidecar remains authoritative.
+
+For bursts, the first two originals count toward the request and stay
+unpublished until both pass. A single-original request uses one extra
+`raw_control_probe` before its deliverable. Setup-only shots never create
+DNGs, reserve stream slots or consume the original selection budget.
+Each stream still needs N accepted frames within 2×N attempts. A failed
+pair stops the job and invalidates reuse. No transition runs on a controls-only job.
+
 ## iOS Submission Clock Evidence (0.4.9 Development)
 
 Original sidecars now add `captureTiming.iosTimingVersion:1`,

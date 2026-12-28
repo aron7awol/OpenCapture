@@ -1,5 +1,32 @@
 # Foreground Camera Server v1
 
+## Huawei manual RAW trial (Android 0.4.34, build 43)
+
+The selected camera may advertise `manualExposureCompatibility: "huawei-manual-raw-v1"`
+and `manualExposure: true` even though the static `camera2Diagnostics` entry
+still reports `manualSensor: false` and lists the missing flag. This exception
+is automatic and restricted to the following tested Camera2 configurations.
+
+| Huawei model | Android | Rear ID | RAW | ISO | Focus |
+| --- | --- | --- | --- | --- | --- |
+| Honor 9 STF-L09 | 9 | 0 | 3968 × 2976 | 50–3500 | 0–10 diopters |
+| P30 Lite MAR-LX1A | 10 | 3 | 3264 × 2448 | 100–1600 | Fixed at 0 |
+
+The camera must also report Bayer RAW, manual post-processing, AE and AF
+OFF, a frame-duration control and the matching ranges. The phones omit
+the static shutter and ISO keys yet returned actual values in isolated
+RAW tests. Runtime verification is mandatory. The request uses
+`CONTROL_MODE_AUTO` with AE, AF and AWB individually OFF, locked color,
+and frame duration set to the requested exposure. The fixed lens receives
+no focus-distance command. Readback still has to report zero.
+
+Use the default schedule or `sequential` and 10 µs to 1 s. Originals and
+`originals-v1` streaming are available. No queued or continuous preview,
+RAW+JPEG, extended shutter, shading diagnostics or on-device averaging.
+`applyControls` remains preview-only and ignores the first tagged result.
+Only an identical fully specified request with a verified completed still
+in the same healthy session can skip the [RAW transition check](raw-diagnostics.md#huawei-manual-raw).
+
 Opt-in iOS capture experiments and the portable benchmark procedure are specified
 in [iOS capture benchmarks](ios-capture-benchmarks.md). These change no defaults;
 physical-device verification is pending.
